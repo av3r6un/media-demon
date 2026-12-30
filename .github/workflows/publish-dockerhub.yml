@@ -1,0 +1,72 @@
+name: Publish media-demon
+run-name: ${{ github.event.head_commit.message || github.sha }}
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/ci-pr.yml
+
+  version:
+    needs: check
+    if: github.ref == 'refs/heads/master'
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: ./.github/workflows/build-version.yml
+
+  publish:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: publish
+    concurrency: dockerhub-publish
+    env:
+      DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || secrets.DOCKERHUB_USERNAME }}
+      RELEASE_SHA: ${{ github.sha }}
+      IMAGE_TAG: sha-${{ github.sha }}
+      APP_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332
+        with:
+          persist-credentials: false
+          ref: ${{ env.RELEASE_SHA }}
+
+      - name: Build and verify release
+        run: |
+          : "${DOCKERHUB_NAMESPACE:?Configure Docker Hub credentials}"
+          : "${APP_VERSION:?Missing build version}"
+          image="$DOCKERHUB_NAMESPACE/media-demon"
+          docker build --build-arg "APP_VERSION=$APP_VERSION" \
+            --tag "$image:$IMAGE_TAG" --tag "$image:v$APP_VERSION" .
+          test "$(docker run --rm --network none "$image:$IMAGE_TAG" --version)" = "$APP_VERSION"
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Push commit and version tags and update latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="$DOCKERHUB_NAMESPACE/media-demon"
+          docker push "$image:$IMAGE_TAG"
+          docker push "$image:v$APP_VERSION"
+          master_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')
+          if [[ "$master_sha" == "$RELEASE_SHA" ]]; then
+            docker tag "$image:$IMAGE_TAG" "$image:latest"
+            docker push "$image:latest"
+          fi

@@ -1,0 +1,27 @@
+services:
+  media_client:
+    image: ${MEDIA_IMAGE:-media-demon}:${IMAGE_TAG:-latest}
+    pull_policy: ${PULL_POLICY:-never}
+    restart: unless-stopped
+    stop_grace_period: 90s
+    volumes:
+      - media-index:/state
+      - type: bind
+        source: ${PLEX_ROOT:-./downloads}
+        target: /media
+        bind:
+          create_host_path: false
+    environment:
+      MEDIA_SERVER: ${MEDIA_SERVER:-https://media.xho.st}
+      MEDIA_INTERNAL_SERVER: ${MEDIA_INTERNAL_SERVER:-}
+      MEDIA_CLIENT_KEY: ${MEDIA_CLIENT_KEY:?Set MEDIA_CLIENT_KEY}
+      REZKA_COOKIES: ${REZKA_COOKIES:?Set REZKA_COOKIES}
+      MEDIA_KEEP_LOCAL: ${MEDIA_KEEP_LOCAL:-true}
+      MEDIA_AUDIO_LANG: ${MEDIA_AUDIO_LANG:-auto}
+      MEDIA_SUBTITLE_LANG: ${MEDIA_SUBTITLE_LANG:-auto}
+      MEDIA_STATE: /state
+      MEDIA_OUTPUT_TV: /media/TV_Shows
+      MEDIA_OUTPUT_MOVIE: /media/Movies
+
+volumes:
+  media-index:

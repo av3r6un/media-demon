@@ -1,0 +1,84 @@
+name: CI and PR
+run-name: ${{ github.event.head_commit.message }}
+
+on:
+  workflow_call:
+  push:
+    branches-ignore: [master]
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  docker-build-and-test:
+    name: Docker smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332
+        with:
+          persist-credentials: false
+
+      - name: Test release numbering
+        run: python3 -m unittest discover -s .github/scripts -v
+
+      - name: Validate Compose with dummy credentials
+        env:
+          MEDIA_CLIENT_KEY: mvc_fixture
+          REZKA_COOKIES: session=fixture
+        run: docker compose config --quiet
+
+      - name: Test daemon in isolation
+        run: |
+          docker build --target test -t media-demon:test .
+          docker run --rm --network none --entrypoint python media-demon:test -m unittest discover -s tests -v
+          docker build --build-arg APP_VERSION=1.23 -t media-demon:smoke .
+          test "$(docker run --rm --network none media-demon:smoke --version)" = 1.23
+          docker run --rm --network none --entrypoint sh media-demon:smoke -ec \
+            'test "$(id -u)" = 10001 && test -w /state && test -w /downloads && test ! -e tests'
+
+  create-and-merge-pr:
+    if: github.ref != 'refs/heads/master'
+    needs: docker-build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: auto-merge-${{ github.ref }}
+    env:
+      GH_TOKEN: ${{ secrets.AUTOMATION_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      HEAD_BRANCH: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332
+        with:
+          persist-credentials: false
+
+      - name: Create PR and merge the tested commit
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "AUTOMATION_TOKEN absent. Skipping automatic PR creation and merge."
+            exit 0
+          fi
+          remote_sha=$(gh api "repos/$GH_REPO/git/matching-refs/heads/$HEAD_BRANCH" | jq -r --arg ref "$GITHUB_REF" '.[] | select(.ref == $ref) | .object.sha')
+          if [[ "$remote_sha" != "$GITHUB_SHA" ]]; then
+            echo "Branch moved since this run started."
+            exit 0
+          fi
+
+          commit_title=$(git show -s --format=%s "$GITHUB_SHA")
+          commit_body=$(git show -s --format=%b "$GITHUB_SHA")
+          pr=$(gh pr list --base master --head "$HEAD_BRANCH" --state open --json url --jq '.[0].url // ""')
+          if [[ -z "$pr" ]]; then
+            pr=$(gh pr create --base master --head "$HEAD_BRANCH" \
+              --title "$commit_title" \
+              --body "Created automatically after the Docker smoke test passed.")
+          else
+            gh pr edit "$pr" --title "$commit_title"
+          fi
+          pr_number=${pr##*/}
+          jq -n --arg title "$commit_title" --arg body "$commit_body" --arg sha "$GITHUB_SHA" \
+            '{merge_method: "merge", sha: $sha, commit_title: $title, commit_message: $body}' \
+            | gh api --method PUT "repos/$GH_REPO/pulls/$pr_number/merge" --input -
