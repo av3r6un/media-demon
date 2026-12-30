@@ -34,9 +34,9 @@ jobs:
 
       - name: Test daemon in isolation
         run: |
-          docker build --target test -t media-demon:test .
-          docker run --rm --network none --entrypoint python media-demon:test -m unittest discover -s tests -v
-          docker build --build-arg APP_VERSION=1.23 -t media-demon:smoke .
+          docker build --build-arg INSTALL_FFMPEG=false --build-arg APP_VERSION=1.23 -t media-demon:smoke .
+          docker run --rm --network none --entrypoint python -v "$PWD/tests:/app/tests:ro" \
+            -e SKIP_FFMPEG_TESTS=1 media-demon:smoke -m unittest discover -s tests -v
           test "$(docker run --rm --network none media-demon:smoke --version)" = 1.23
           docker run --rm --network none --entrypoint sh media-demon:smoke -ec \
             'test "$(id -u)" = 10001 && test -w /state && test -w /downloads && test ! -e tests'

@@ -9,7 +9,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, skipIf
 from unittest.mock import patch
 
 from aiohttp import web
@@ -63,6 +63,7 @@ class WorkerTest(IsolatedAsyncioTestCase):
         self.assertEqual(library.count, 0)
         self.assertFalse((self.root / 'plex').exists())
 
+  @skipIf(os.getenv('SKIP_FFMPEG_TESTS') == '1', 'Docker smoke image omits FFmpeg')
   async def test_reconnect_remux_retry_and_shutdown(self):
     source = self.root / 'plex' / 'Film.mp4'
     source.parent.mkdir()

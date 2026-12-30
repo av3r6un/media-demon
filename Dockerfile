@@ -1,9 +1,12 @@
 FROM python:3.14-slim AS base
 WORKDIR /app
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
-    && ffmpeg -version && ffprobe -version \
-    && rm -rf /var/lib/apt/lists/*
+ARG INSTALL_FFMPEG=true
+RUN if [ "$INSTALL_FFMPEG" != "false" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
+      && ffmpeg -version && ffprobe -version \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
 COPY --from=ghcr.io/astral-sh/uv:0.10.8 /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --no-cache
