@@ -7,20 +7,21 @@ import json
 import os
 import re
 import shutil
-import signal
 import sqlite3
 import sys
 import threading
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, WSMsgType
+from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout, DummyCookieJar, WSMsgType
 from yarl import URL
 
 from . import VERSION
 from .convert import audio_language, convert, language, subtitles
+from .encoding import detect, plans
+from .settings import Settings, state_path
 from .library import Library, inspect_mp4
 from .metadata import download_cover, write_metadata
 from .rezka import RezkaError, streams
@@ -66,32 +67,27 @@ class Meter:
 
 
 class Daemon:
-  def __init__(self, args):
-    self.workers = args.workers
-    internal = os.getenv('MEDIA_INTERNAL_SERVER')
-    url = URL(internal or args.server)
-    if (url.user or url.password or not url.host or url.scheme not in ('http', 'https')
-        or (url.scheme == 'http' and not internal and url.host not in ('localhost', '127.0.0.1', '::1'))):
-      raise DownloadError('Нужен HTTPS или явно заданный MEDIA_INTERNAL_SERVER')
-    self.server = url.origin()
-    self.key = os.getenv('MEDIA_CLIENT_KEY', '').strip()
-    self.cookies = os.getenv('REZKA_COOKIES', '').strip()
-    if not self.key or not self.cookies:
-      raise DownloadError('Задайте MEDIA_CLIENT_KEY и REZKA_COOKIES')
-    if not self.key.startswith('mvc_') or any(c in self.key + self.cookies for c in '\r\n'):
-      raise DownloadError('Проверьте формат MEDIA_CLIENT_KEY и REZKA_COOKIES')
+  def __init__(self, args, settings=None, system=None):
+    self.settings = settings or Settings.environment(args)
+    self.settings.validate()
+    self.system = system
+    self.reload_pending = False
+    self.connection_error = ''
+    self.workers = self.settings.workers
+    self.server = URL(self.settings.internal or self.settings.server).origin()
+    self.key = self.settings.key
+    self.cookies = self.settings.cookies
     self.headers = {'Authorization': f'Bearer {self.key}'}
-    keep = os.getenv('MEDIA_KEEP_LOCAL', 'true').strip().lower()
-    if keep not in ('1', 'true', 'yes', '0', 'false', 'no'):
-      raise DownloadError('MEDIA_KEEP_LOCAL должен быть true или false')
-    self.keep = keep in ('1', 'true', 'yes')
+    self.keep = self.settings.keep
     if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
       raise DownloadError('Нужны ffmpeg и ffprobe')
-    self.state = Path(os.getenv('MEDIA_STATE') or 'downloads/.vault').resolve()
+    self.state = state_path()
     self.state.mkdir(mode=0o700, parents=True, exist_ok=True)
     self.spool = self.state / '.pending'
     self.spool.mkdir(mode=0o700, exist_ok=True)
-    self.library = Library(self.state, self.keep)
+    self.library = Library(self.state, self.keep, {
+      'movie': Path(self.settings.movies).resolve(), 'tv': Path(self.settings.shows).resolve(),
+    })
     self.journal = self.state / 'active.json'
     self.assignment = self.read_assignment()
     self.stop = asyncio.Event()
@@ -204,7 +200,12 @@ class Daemon:
         if audio == 'und':
           audio = audio_language(meta['translator'])
       output = tmp / 'output.mp4'
-      await convert(source, duration, tracks, cover, audio, output, self.meter)
+      preset = profile.get('preset', 'speed')
+      if preset != 'speed' and self.system is None:
+        self.system = await asyncio.to_thread(detect)
+      encoders = plans(self.system, preset)
+      await convert(source, duration, tracks, cover, audio, output, self.meter, encoders)
+      self.meter.stage('finalizing')
       await asyncio.to_thread(write_metadata, output, meta)
       await asyncio.to_thread(inspect_mp4, output)
       # Both directories belong to the same private state volume.
@@ -229,6 +230,7 @@ class Daemon:
     deadline.reschedule(loop.time() + 600)
 
   async def upload(self, path):
+    self.meter.stage('finalizing')
     info = await asyncio.to_thread(inspect_mp4, path)
     self.meter.details.update(height=info['video']['height'],
                               subtitles=[s.get('tags', {}).get('handler_name', '') for s in info['subs']])
@@ -239,6 +241,7 @@ class Daemon:
     proof = dict(size=size, sha256=sha)
     self.meter.stage('uploading')
     for attempt in range(10):
+      method = 'POST'
       try:
         if not self.socket or self.socket.closed:
           raise ConnectionError
@@ -256,6 +259,9 @@ class Daemon:
         self.meter.stage('uploading', offset)
         self.meter.received(offset, size)
         await self.send('progress', **self.meter.report())
+        method = 'PUT'
+        print(f"Задание {self.assignment['id']}. PUT, попытка {attempt+1}/10, смещение {offset} из {size}",
+              file=sys.stderr)
         upload_headers = {**headers, 'Upload-Offset': str(offset), 'Content-Length': str(size-offset)}
         # sock_read does not cover a proxy that stops accepting request bytes.
         # A long healthy transfer has no fixed total duration.
@@ -269,9 +275,18 @@ class Daemon:
             response.raise_for_status()
             if (await response.json())['body'] == proof:
               return
-      except (ClientError, ConnectionError, TimeoutError):
+          raise DownloadError('Неверное подтверждение передачи')
+      except (ClientError, ConnectionError, TimeoutError, DownloadError) as exc:
+        # Never log headers, signed URLs or the response body.
+        status = exc.status if isinstance(exc, ClientResponseError) else None
+        reason = f'HTTP {status}' if status else type(exc).__name__
+        print(f"Задание {self.assignment['id']}. {method}, попытка {attempt+1}/10, ошибка {reason}",
+              file=sys.stderr)
+        if status in (400, 401, 403, 404, 405, 413):
+          raise
         # Re-read the authoritative offset after any ambiguous write.
-        await asyncio.sleep(min(2**attempt, 12))
+        if attempt < 9:
+          await asyncio.sleep(min(2**attempt, 12))
     raise DownloadError('Передача не подтверждена')
 
   async def work(self):
@@ -283,6 +298,8 @@ class Daemon:
       print(f'Не удалось выполнить задание ({type(exc).__name__})', file=sys.stderr)
       if isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
         self.outcome = 'space'
+      elif isinstance(exc, ClientResponseError) and exc.status == 413 and self.meter.status == 'uploading':
+        self.outcome = 'too_large'
       elif isinstance(exc, RezkaError):
         self.outcome = 'source'
       else:
@@ -299,13 +316,17 @@ class Daemon:
       self.journal.unlink(missing_ok=True)
     self.assignment = {}
     self.task = self.outcome = None
-    if self.library.status == 'ready':
+    if self.reload_pending:
+      self.stop.set()
+    elif self.library.status == 'ready':
       await self.send('idle')
 
   async def handle(self, data):
+    if self.stop.is_set():
+      return
     kind = data['type']
     if kind == 'probe':
-      rank, _ = await asyncio.to_thread(self.library.find, data['media'], data['profile'])
+      rank, _ = await asyncio.to_thread(self.library.find, data['media'], self.settings.profile(data['profile']))
       await self.send('probe', token=data['token'], rank=rank)
     elif kind == 'reset':
       await self.reset(data.get('outcome'))
@@ -316,7 +337,9 @@ class Daemon:
         raise ValueError('Конфликт назначения')
       self.last_ack = monotonic()
       if self.task is None:
-        entry = dict(data, server=str(self.server))
+        # Pin the local preset across reconnects and restarts of the same lease.
+        profile = self.assignment['profile'] if self.lease else self.settings.profile(data['profile'])
+        entry = dict(data, server=str(self.server), profile=profile)
         tmp = self.journal.with_suffix('.tmp')
         with tmp.open('w') as stream:
           json.dump(entry, stream)
@@ -381,6 +404,7 @@ class Daemon:
           await ws.send_json(dict(type='hello', lease=self.lease, id=self.assignment.get('id'), **self.stats()))
           first = await ws.receive_json(timeout=15)
           self.socket = ws
+          self.connection_error = ''
           print('Соединение с Media Vault установлено', file=sys.stderr)
           await self.handle(first)
           delay = 1
@@ -391,6 +415,8 @@ class Daemon:
       except (ClientError, ConnectionError, TimeoutError, ValueError, TypeError, OSError, sqlite3.Error) as exc:
         status = getattr(exc, 'status', None)
         reason = {401: 'ключ недействителен', 409: 'ключ уже подключён'}.get(status, type(exc).__name__)
+        self.connection_error = {401: 'Сервер отклонил ключ клиента', 409: 'Ключ уже используется другим демоном'}.get(
+          status, 'Нет связи с Media Vault. Повторяем подключение…')
         print(f'Повторное подключение через {delay} с ({reason})', file=sys.stderr)
       finally:
         self.socket = None
@@ -398,14 +424,7 @@ class Daemon:
       delay = min(delay * 2, 30)
 
   async def run(self):
-    # A second container mounting the same journal must not run a copy of
-    # the current job during a network partition.
-    import fcntl
-    with (self.state / '.daemon.lock').open('a') as lock:
-      try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-      except BlockingIOError:
-        raise DownloadError('Каталог MEDIA_STATE уже используется демоном') from None
+    with state_lock(self.state):
       self.assignment = self.read_assignment()
       print(f'Media Vault {VERSION}. Запускаем демон', file=sys.stderr)
       await self.run_locked()
@@ -426,9 +445,17 @@ class Daemon:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+@contextmanager
+def state_lock(state):
+  import fcntl
+  with (state / '.daemon.lock').open('a') as lock:
+    try:
+      fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+      raise DownloadError('Каталог MEDIA_STATE уже используется демоном') from None
+    yield
+
+
 async def serve(args):
-  daemon = Daemon(args)
-  loop = asyncio.get_running_loop()
-  for sig in (signal.SIGINT, signal.SIGTERM):
-    loop.add_signal_handler(sig, daemon.stop.set)
-  await daemon.run()
+  from .panel import serve_panel
+  await serve_panel(args)

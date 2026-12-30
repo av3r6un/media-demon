@@ -3,3 +3,4 @@
 !uv.lock
 !client/*.py
 !tests/*.py
+!client/web/*

@@ -4,6 +4,8 @@ services:
     pull_policy: ${PULL_POLICY:-never}
     restart: unless-stopped
     stop_grace_period: 90s
+    ports:
+      - "${MEDIA_WEB_BIND:-127.0.0.1}:${MEDIA_WEB_PORT:-8787}:${MEDIA_WEB_PORT:-8787}"
     volumes:
       - media-index:/state
       - type: bind
@@ -12,13 +14,16 @@ services:
         bind:
           create_host_path: false
     environment:
+      MEDIA_WEB_PORT: ${MEDIA_WEB_PORT:-8787}
+      MEDIA_WEB_ADDRESS: ${MEDIA_WEB_BIND:-127.0.0.1}
+      MEDIA_PRESET: ${MEDIA_PRESET:-}
       MEDIA_SERVER: ${MEDIA_SERVER:-https://media.xho.st}
       MEDIA_INTERNAL_SERVER: ${MEDIA_INTERNAL_SERVER:-}
-      MEDIA_CLIENT_KEY: ${MEDIA_CLIENT_KEY:?Set MEDIA_CLIENT_KEY}
-      REZKA_COOKIES: ${REZKA_COOKIES:?Set REZKA_COOKIES}
+      MEDIA_CLIENT_KEY: ${MEDIA_CLIENT_KEY:-}
+      REZKA_COOKIES: ${REZKA_COOKIES:-}
       MEDIA_KEEP_LOCAL: ${MEDIA_KEEP_LOCAL:-true}
-      MEDIA_AUDIO_LANG: ${MEDIA_AUDIO_LANG:-auto}
-      MEDIA_SUBTITLE_LANG: ${MEDIA_SUBTITLE_LANG:-auto}
+      MEDIA_AUDIO_LANG: ${MEDIA_AUDIO_LANG:-}
+      MEDIA_SUBTITLE_LANG: ${MEDIA_SUBTITLE_LANG:-}
       MEDIA_STATE: /state
       MEDIA_OUTPUT_TV: /media/TV_Shows
       MEDIA_OUTPUT_MOVIE: /media/Movies
