@@ -6,15 +6,18 @@ import os
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, redirect_stderr
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, skipIf
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
-from aiohttp import web
+from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 
+from client.daemon import Daemon
 from client.library import Library, inspect_mp4
 
 
@@ -22,6 +25,7 @@ class WorkerTest(IsolatedAsyncioTestCase):
   def setUp(self):
     self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
     self.env = dict(PATH=os.environ['PATH'], MEDIA_STATE=str(self.root / 'state'),
+                    MEDIA_WEB_HOST='127.0.0.1', MEDIA_WEB_PORT='0',
                     MEDIA_OUTPUT=str(self.root / 'plex'), MEDIA_CLIENT_KEY='mvc_local_fixture',
                     REZKA_COOKIES='session=fixture', MEDIA_KEEP_LOCAL='false',
                     APP_VERSION='7.21', MEDIA_SERVER='http://127.0.0.1:1')
@@ -40,15 +44,49 @@ class WorkerTest(IsolatedAsyncioTestCase):
     self.addAsyncCleanup(cleanup)
     return process
 
+  async def test_upload_limit_is_reported_once_without_secrets(self):
+    requests = []
+    app = web.Application()
+
+    async def upload(request):
+      requests.append(request.method)
+      if request.method == 'POST':
+        return web.json_response(dict(body=dict(offset=0)))
+      raise web.HTTPRequestEntityTooLarge(max_size=1, actual_size=request.content_length)
+
+    app.router.add_route('*', '/api/client/uploads/12', upload)
+    path = self.root / 'clip.mp4'
+    path.write_bytes(b'local sample')
+    self.enterContext(patch.dict(os.environ, self.env, clear=True))
+    self.enterContext(patch('client.daemon.shutil.which', return_value='/test'))
+    self.enterContext(patch('client.daemon.inspect_mp4', return_value=dict(video=dict(height=536), subs=[])))
+    errors = StringIO()
+    async with TestServer(app) as server, ClientSession() as http:
+      daemon = Daemon(SimpleNamespace(server=str(server.make_url('/')), workers=1))
+      daemon.assignment = dict(id=12, lease='a'*32)
+      daemon.http = http
+      daemon.socket = SimpleNamespace(closed=False, send_json=AsyncMock())
+      daemon.prepare = AsyncMock(return_value=path)
+      with redirect_stderr(errors):
+        await asyncio.wait_for(daemon.work(), 5)
+    self.assertEqual(requests, ['POST', 'PUT'])
+    self.assertEqual(daemon.outcome, 'too_large')
+    self.assertIn('HTTP 413', errors.getvalue())
+    self.assertNotIn('fixture', errors.getvalue())
+    self.assertNotIn(daemon.lease, errors.getvalue())
+
   async def test_config_and_version(self):
     proc = await self.launch('--version')
     self.assertEqual((await proc.communicate())[0].strip(), b'7.21')
-    for key, value in [('MEDIA_KEEP_LOCAL', 'noo'), ('MEDIA_CLIENT_KEY', ''), ('REZKA_COOKIES', '')]:
-      proc = await self.launch('daemon', **{key: value})
-      _, error = await asyncio.wait_for(proc.communicate(), 10)
-      self.assertEqual(proc.returncode, 1)
-      self.assertIn(key, error.decode())
-      self.assertNotIn(b'fixture', error)
+    proc = await self.launch('daemon', MEDIA_KEEP_LOCAL='noo')
+    _, error = await asyncio.wait_for(proc.communicate(), 10)
+    self.assertEqual(proc.returncode, 1)
+    self.assertIn(b'MEDIA_KEEP_LOCAL', error)
+    self.assertNotIn(b'fixture', error)
+    proc = await self.launch('daemon', MEDIA_CLIENT_KEY='', REZKA_COOKIES='')
+    line = await asyncio.wait_for(proc.stderr.readline(), 10)
+    self.assertIn(b'http://127.0.0.1:', line)
+    self.assertIn('Одноразовый код', (await proc.stderr.readline()).decode())
 
   async def test_index_upgrade_and_read_only_scan(self):
     with closing(sqlite3.connect(self.root / 'library.sqlite')) as db, db:

@@ -32,14 +32,21 @@ def media_title(meta):
   return (meta.get('episode') or {}).get('title') or meta['title'] or meta['original_title']
 
 
+def release_year(release):
+  if not release:
+    return None
+  if 1000 <= release <= 9999:
+    return str(release)
+  # Media Vault stores dates at midnight in the database time zone (UTC+3).
+  return str(datetime.fromtimestamp(release, timezone(timedelta(hours=3))).year)
+
+
 def apple_tags(meta):
   tags = {'©nam': [media_title(meta)]}
   episode = meta.get('episode') or {}
-  release = episode.get('release') or meta.get('release')
-  if release:
-    # Media Vault stores dates at midnight in the database time zone (UTC+3).
-    year = release if 1000 <= release <= 9999 else datetime.fromtimestamp(release, timezone(timedelta(hours=3))).year
-    tags['©day'] = [str(year)]
+  year = release_year(episode.get('release') or meta.get('release'))
+  if year:
+    tags['©day'] = [year]
   genre = meta.get('genre')
   if genre:
     name = genre['name']

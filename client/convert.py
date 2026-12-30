@@ -1,11 +1,15 @@
 import asyncio
 import math
 import re
+import sys
 from contextlib import suppress
 from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from yarl import URL
 
+from .encoding import Encoder
 from .transfer import DownloadError, fetch
 
 
@@ -107,25 +111,61 @@ async def probe_duration(path, fmt='mov'):
     await terminate(process)
 
 
-async def convert(source, duration, subtitle, cover, audio, output, progress):
+def source_size(source):
+  if source.suffix.lower() == '.m3u8':
+    # transfer.download_video creates a fresh directory per successful HLS attempt.
+    return sum(p.stat().st_size for p in source.parent.iterdir() if p.suffix in ('.m4s', '.ts', '.mp4'))
+  return source.stat().st_size
+
+
+async def convert(source, duration, subtitle, cover, audio, output, progress, encoders=(Encoder('copy'),)):
+  for index, encoder in enumerate(encoders):
+    print(f'FFmpeg • {encoder.name}', file=sys.stderr)
+    try:
+      await encode(source, duration, subtitle, cover, audio, output, progress, encoder)
+    except DownloadError:
+      if index + 1 == len(encoders):
+        raise
+      # Only remove partial output in this job's private temporary directory.
+      output.unlink(missing_ok=True)
+      print(f'Сбой {encoder.name}. Пробуем {encoders[index+1].name}', file=sys.stderr)
+      continue
+    if encoder.name != 'copy':
+      size = await asyncio.to_thread(source_size, source)
+      if size and output.stat().st_size >= size:
+        # Keep the completed encode until the alternative mux finishes successfully.
+        with TemporaryDirectory(dir=output.parent) as folder:
+          original = Path(folder) / 'original.mp4'
+          try:
+            await encode(source, duration, subtitle, cover, audio, original, lambda _: None, Encoder('copy'))
+            if original.stat().st_size <= output.stat().st_size:
+              original.replace(output)
+              print('Исходное видео компактнее. Оставляем его без перекодирования', file=sys.stderr)
+          except DownloadError:
+            pass
+    return
+  raise DownloadError('Нет доступных кодировщиков')
+
+
+async def encode(source, duration, subtitle, cover, audio, output, progress, encoder):
   fmt = {'.m3u8': 'hls', '.mkv': 'matroska'}.get(source.suffix.lower(), 'mov')
   if duration is None:
     duration = await probe_duration(source, fmt)
-  args = ['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-nostats', '-progress', 'pipe:1',
+  args = ['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-nostats', '-progress', 'pipe:1', *encoder.device,
           '-protocol_whitelist', 'file', '-f', fmt, '-i', str(source)]
   for path, sub_format, _, _ in subtitle or []:
     args += ['-protocol_whitelist', 'file', '-f', sub_format, '-i', str(path)]
   if cover:
     args += ['-protocol_whitelist', 'file', '-f', 'png_pipe', '-i', str(cover)]
   # Reserve room for Apple tags in the faststart header before writing video.
-  args += ['-map', '0:V:0', '-map', '0:a:0', '-c:v', 'copy', '-c:a', 'copy',
+  args += ['-map', '0:V:0', '-map', '0:a:0', *encoder.arguments(), '-c:a', 'copy',
            '-map_metadata', '-1', '-metadata', 'comment=' + ' ' * 2048,
            '-metadata:s:a:0', f'language={audio}']
   for index, (_, _, code, label) in enumerate(subtitle or []):
     args += ['-map', f'{index + 1}:s:0', f'-c:s:{index}', 'mov_text',
              f'-metadata:s:s:{index}', f'language={code}', f'-metadata:s:s:{index}', f'handler_name={label}']
   if cover:
-    args += ['-map', f'{len(subtitle or []) + 1}:v:0', '-disposition:v:1', 'attached_pic']
+    args += ['-map', f'{len(subtitle or []) + 1}:v:0', '-c:v:1', 'copy', '-disposition:v:1', 'attached_pic']
   process = await asyncio.create_subprocess_exec(
     *args, '-movflags', '+faststart', str(output), stdout=asyncio.subprocess.PIPE,
   )

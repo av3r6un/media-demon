@@ -89,6 +89,14 @@ async def download(args):
 
 
 async def run(args):
+  if args.command == 'reset-panel':
+    from .daemon import state_lock
+    from .settings import Store, state_path
+    state = state_path()
+    with state_lock(state):
+      Store(state).put('admin', None)
+    print('Пароль панели сброшен. Запустите демон и получите новый код из журнала.')
+    return
   if args.command == 'daemon':
     from .daemon import serve
     await serve(args)
@@ -126,6 +134,7 @@ def create_parser():
   parser.add_argument('--server', default=os.getenv('MEDIA_SERVER', 'https://media.xho.st'))
   parser.add_argument('--version', action='version', version=VERSION)
   commands = parser.add_subparsers(dest='command', required=True)
+  commands.add_parser('reset-panel', help='Сбросить пароль панели остановленного демона')
   commands.add_parser('register', help='Выпустить ключ клиента').add_argument('name')
   commands.add_parser('list', help='Показать зарегистрированные клиенты')
   commands.add_parser('revoke', help='Отозвать ключ клиента').add_argument('client_uid')

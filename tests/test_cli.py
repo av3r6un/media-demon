@@ -36,6 +36,17 @@ class LanguageSettingsTest(TestCase):
 
 
 class OutputDirectoryTest(TestCase):
+  def test_movie_path_uses_original_title_and_release_year(self):
+    meta = dict(media_type='movie', title='Дюна', original_title='Dune', release=2021)
+    self.assertEqual(media_path(meta), Path('Dune.2021.mp4'))
+    self.assertEqual(media_path(dict(meta, release=1984)), Path('Dune.1984.mp4'))
+    # 2014-01-01 at midnight UTC+3 is still 2013 in UTC.
+    movie = dict(meta, original_title='Big Hero 6', release=1388523600)
+    self.assertEqual(media_path(movie), Path('Big_Hero_6.2014.mp4'))
+    self.assertEqual(apple_tags(movie)['©day'], ['2014'])
+    self.assertEqual(media_path(dict(meta, original_title='')), Path('Dyuna.2021.mp4'))
+    self.assertEqual(media_path(dict(meta, release=None)), Path('Dune.mp4'))
+
   def test_episode_path_and_title(self):
     meta = dict(media_type='tv', title='Задача трёх тел', original_title='3 Body Problem',
                 episode=dict(season=1, episode=4, title='Господь'))

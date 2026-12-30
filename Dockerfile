@@ -11,6 +11,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.10.8 /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --no-cache
 COPY client/*.py client/
+COPY client/web/ client/web/
+EXPOSE 8787
 ARG APP_VERSION=0.1.0
 ENV APP_VERSION=${APP_VERSION} PATH="/app/.venv/bin:$PATH" \
     MEDIA_STATE=/state MEDIA_KEEP_LOCAL=true MEDIA_OUTPUT=/downloads MEDIA_OUTPUT_TV="" MEDIA_OUTPUT_MOVIE="" \

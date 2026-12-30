@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Media Demon • Media Vault</title>
+  <link rel="icon" href="/logo.svg">
+  <link rel="stylesheet" href="/panel.css">
+  <script defer src="/panel.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></symbol>
+    <symbol id="balance" viewBox="0 0 24 24"><path d="M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11"/><circle cx="10" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></symbol>
+    <symbol id="gem" viewBox="0 0 24 24"><path d="M6 4h12l4 6-10 11L2 10zM2 10h20M12 4l-4 6 4 11 4-11z"/></symbol>
+    <symbol id="chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3M9 9h6v6H9z"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m6-13 5 5-5 5m5-5H9"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></symbol>
+  </svg>
+  <main>
+    <div id="loading" role="status">Подключение к демону…</div>
+    <section id="gate" hidden>
+      <div class="brand"><img src="/logo.svg" alt="">Media Demon</div>
+      <form method="post" class="sheet" id="login">
+        <h1 id="welcome">Вход в панель</h1>
+        <p id="instructions"></p>
+        <label id="code-label">Одноразовый код<input name="code" autocomplete="one-time-code" spellcheck="false" maxlength="64"></label>
+        <label><span id="password-label">Пароль</span><input type="password" name="password" maxlength="256" required></label>
+        <p class="error" role="alert" id="auth-error"></p>
+        <button class="primary" id="enter">Войти</button>
+      </form>
+      <small>Локальная панель Media Vault</small>
+    </section>
+    <div id="app" hidden>
+      <header>
+        <div class="brand"><img src="/logo.svg" alt="">Media Demon</div>
+        <span id="status" role="status"></span>
+        <button id="logout" title="Выйти" aria-label="Выйти"><svg><use href="#exit"/></svg></button>
+      </header>
+      <div class="heading">
+        <h1 id="title">Настройки</h1>
+        <p id="summary"></p>
+      </div>
+      <p id="warning" role="status" hidden></p>
+      <nav aria-label="Настройки демона">
+        <button data-tab="video">Конвертация</button>
+        <button data-tab="connection">Подключение</button>
+        <button data-tab="library">Медиатека</button>
+      </nav>
+      <form method="post" id="settings" novalidate>
+        <section id="video" class="tab">
+          <h2>Пресет видео</h2>
+          <div class="presets">
+            <label>
+              <input type="radio" name="preset" value="balance">
+              <span class="card">
+                <svg><use href="#balance"/></svg><i><svg><use href="#check"/></svg></i>
+                <strong>Баланс</strong><span>Компактный файл для телефона и планшета</span>
+                <small>70% сжатие &bull; 30% качество</small>
+              </span>
+            </label>
+            <label>
+              <input type="radio" name="preset" value="speed">
+              <span class="card">
+                <svg><use href="#bolt"/></svg><i><svg><use href="#check"/></svg></i>
+                <strong>Скорость</strong><span>Исходное видео и звук без перекодирования</span>
+                <small>Быстрая сборка MP4</small>
+              </span>
+            </label>
+            <label>
+              <input type="radio" name="preset" value="quality">
+              <span class="card">
+                <svg><use href="#gem"/></svg><i><svg><use href="#check"/></svg></i>
+                <strong>Качество</strong><span>Больше деталей для большого экрана</span>
+                <small>70% качество &bull; 30% сжатие</small>
+              </span>
+            </label>
+          </div>
+          <p class="note">Проценты показывают приоритеты. Размер MP4 зависит от исходного видео.</p>
+          <section class="sheet hardware">
+            <div class="row"><svg><use href="#chip"/></svg><div><h3 id="encoder">Проверяем оборудование…</h3><p id="machine"></p></div></div>
+            <details><summary>Параметры FFmpeg</summary><code id="flags"></code><p id="fallback"></p></details>
+          </section>
+        </section>
+        <section id="connection" class="tab" hidden>
+          <h2>Подключение к Media Vault</h2>
+          <div class="sheet fields">
+            <label>Адрес сервера<input name="server" type="url" required placeholder="https://media.xho.st"></label>
+            <label>Внутренний адрес<input name="internal" type="url" placeholder="Необязательно"></label>
+            <label class="wide">Ключ клиента<input name="key" type="password" autocomplete="new-password"></label>
+            <p class="wide">Создайте клиента на сайте Media Vault в разделе «Настройки → Клиенты». При смене сервера введите ключ заново.</p>
+            <label class="wide">Cookies HDRezka<input name="cookies" type="password" autocomplete="new-password"></label>
+            <p class="wide">Сохранённые секреты скрыты. Оставьте поля пустыми, чтобы сохранить текущие значения.</p>
+            <label>Параллельные загрузки фрагментов<input name="workers" required type="number" min="1" max="64"></label>
+          </div>
+        </section>
+        <section id="library" class="tab" hidden>
+          <h2>Файлы и дорожки</h2>
+          <div class="sheet fields">
+            <label class="toggle wide"><input name="keep" type="checkbox" role="switch">Сохранять локальную копию в Plex</label>
+            <label>Фильмы<input name="movies" required></label>
+            <label>Сериалы<input name="shows" required></label>
+            <p class="wide">Укажите абсолютные пути, доступные демону. В Docker это пути внутри контейнера. Поиск уже скачанных файлов работает и без сохранения копий.</p>
+            <label>Язык аудио<input name="audio" list="languages" required spellcheck="false"></label>
+            <label>Субтитры<input name="subtitles" list="sub-languages" required spellcheck="false"></label>
+            <datalist id="languages"><option value="server">Как на сервере</option><option value="auto">По оригиналу</option><option value="eng">English</option><option value="rus">Русский</option><option value="ukr">Українська</option></datalist>
+            <datalist id="sub-languages"><option value="server">Как на сервере</option><option value="auto">Все языки</option><option value="off">Без субтитров</option><option value="eng">English</option><option value="rus">Русский</option><option value="ukr">Українська</option></datalist>
+            <p class="wide">server &bull; настройки сервера. auto &bull; язык оригинала и все субтитры. off &bull; отключить субтитры. Можно задать трёхбуквенный код. Язык аудио меняет только метку дорожки.</p>
+          </div>
+        </section>
+        <footer>
+          <div><p id="feedback" role="status"></p><small id="info"></small></div>
+          <button class="primary" id="save">Сохранить</button>
+        </footer>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

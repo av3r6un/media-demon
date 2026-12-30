@@ -66,6 +66,11 @@ def match(path, info, origin, meta, profile):
   if origin and (origin['uid'] != meta['uid'] or origin['translator_id'] != 238
                  or origin['episode'] != (episode or {}).get('uid')):
     return 0
+  # A previous lossy encode is not a source for another preset.
+  previous = origin['profile'].get('preset', 'speed') if origin else 'speed'
+  preset = profile.get('preset', 'speed')
+  if previous != 'speed' and origin['profile'] != profile:
+    return 0
   if tags.get('episode_id') and tags['episode_id'] != (episode or {}).get('uid'):
     return 0
   if tags.get('date') and expected.get('©day') and tags['date'][:4] != expected['©day'][0]:
@@ -118,7 +123,7 @@ def match(path, info, origin, meta, profile):
   if (audio['disposition'].get('dub') or audio['disposition'].get('comment')
       or re.search('комментар|дубляж|закадр|dubbed|commentary', str(track), re.I)):
     return 0
-  if path.suffix.lower() != '.mp4':
+  if preset != previous or path.suffix.lower() != '.mp4':
     return 1
   fields = {'©nam': 'title', '©gen': 'genre', '©day': 'date', 'tvsh': 'show',
             'tvsn': 'season_number', 'tves': 'episode_sort', 'sonm': 'sort_name', 'tven': 'episode_id'}
@@ -143,10 +148,10 @@ def match(path, info, origin, meta, profile):
 
 
 class Library:
-  def __init__(self, state, keep=True):
+  def __init__(self, state, keep=True, roots=None):
     self.keep = keep
     self.db = state / 'library.sqlite'
-    self.roots = {kind: output_directory(kind).resolve() for kind in ('movie', 'tv')}
+    self.roots = roots or {kind: output_directory(kind).resolve() for kind in ('movie', 'tv')}
     self.status = 'scanning'
     self.state = state.resolve()
     self.count = 0

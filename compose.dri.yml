@@ -1,0 +1,7 @@
+# Set RENDER_GID to the host group ID of the render device.
+services:
+  media_client:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:?Set RENDER_GID}"

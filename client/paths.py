@@ -3,7 +3,7 @@ import re
 import unicodedata
 from pathlib import Path
 
-from .metadata import episode_index
+from .metadata import episode_index, release_year
 from .transfer import DownloadError
 
 
@@ -26,7 +26,9 @@ def media_path(meta):
   plain = ''.join(char for char in latin if not unicodedata.combining(char))
   slug = re.sub('[^A-Za-z0-9]+', '_', plain).strip('_')[:200].rstrip('_')
   if meta['media_type'] == 'movie':
-    return Path(f"{slug or 'Movie'}.mp4")
+    year = release_year(meta.get('release'))
+    name = slug or 'Movie'
+    return Path(f'{name}.{year}.mp4' if year else f'{name}.mp4')
   slug = slug or 'Series'
   return Path(slug) / f"{slug}.{episode_index(meta['episode'])}.mp4"
 
